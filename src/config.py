@@ -66,12 +66,36 @@ def _db_config(prefix: str, name: str, label: str) -> DBConfig:
 ENERGIA_DB = _db_config("ENERGIA", "energia", "Energía")
 AMBIENTAL_DB = _db_config("AMBIENTAL", "ambiental", "Ambiental")
 
+# Base del chat para CLIENTES (api_cliente.py): misma base `energy` pero con el
+# rol ia_reader, que solo ve las vistas del esquema `ia` filtradas por empresa
+# (sql/ia_schema.sql). Por defecto apunta al mismo host/puerto que energía.
+IA_DB = DBConfig(
+    name="energia_cliente",
+    label="Energía (clientes)",
+    host=os.getenv("IA_DB_HOST", ENERGIA_DB.host),
+    port=int(os.getenv("IA_DB_PORT", str(ENERGIA_DB.port))),
+    user=os.getenv("IA_DB_USER", "ia_reader"),
+    password=os.getenv("IA_DB_PASSWORD", ""),
+    dbname=os.getenv("IA_DB_NAME", ENERGIA_DB.dbname or "energy"),
+    use_ssh_tunnel=_bool_env("USE_SSH_TUNNEL_IA"),
+    ssh_key=ENERGIA_DB.ssh_key,
+    ssh_user=ENERGIA_DB.ssh_user,
+    ssh_host=ENERGIA_DB.ssh_host,
+    ssh_remote_host=ENERGIA_DB.ssh_remote_host,
+    ssh_remote_port=ENERGIA_DB.ssh_remote_port,
+)
+
 DBS = {ENERGIA_DB.name: ENERGIA_DB, AMBIENTAL_DB.name: AMBIENTAL_DB}
 DEFAULT_BASE = "energia"  # módulo por defecto en CLI/webapp
 
 
 def get_db_config(base: str) -> DBConfig:
-    """Devuelve la config de la base pedida ('energia' | 'ambiental')."""
+    """Devuelve la config de la base pedida ('energia' | 'ambiental').
+
+    IA_DB ('energia_cliente') no está en DBS (no es un módulo elegible en la
+    web interna) pero se resuelve aquí para db.get_engine / tunnel."""
+    if base == IA_DB.name:
+        return IA_DB
     try:
         return DBS[base]
     except KeyError:
@@ -148,3 +172,22 @@ FOTO_CIERRE = os.getenv("FOTO_CIERRE", "00:10").strip()
 # separadas por coma) manda, sin sonido, las fotos de /ambiental, /energia y
 # /agua de HOY hasta esa hora. "apagado" las desactiva.
 FOTOS_DIA = os.getenv("FOTOS_DIA", "09:00,14:00,20:00").strip()
+
+# Chat para clientes (api_cliente.py). Valida el token contra la API Django
+# (GET {ZEIA_API_URL}/user/me/) y consulta con IA_DB (rol ia_reader).
+ZEIA_API_URL = os.getenv("ZEIA_API_URL", "https://api.energy.zeia.com.pe/api/v1").rstrip("/")
+CLIENTE_PORT = _int_env("CLIENTE_PORT", 8010)
+CLIENTE_CORS_ORIGINS = [
+    o.strip() for o in os.getenv("CLIENTE_CORS_ORIGINS", "http://localhost:5173").split(",")
+    if o.strip()
+]
+CLIENTE_MODEL = os.getenv("CLIENTE_MODEL", DEFAULT_MODEL).strip()
+CLIENTE_PERSONA = os.getenv("CLIENTE_PERSONA", "gerente").strip()
+# URL del módulo en energy_modules (frontend_url). Vacío = no exigir módulo
+# (útil en local mientras el módulo no exista en Django).
+CLIENTE_MODULO_URL = os.getenv("CLIENTE_MODULO_URL", "").strip().strip("/")
+CLIENTE_MAX_PREGUNTAS_HORA = _int_env("CLIENTE_MAX_PREGUNTAS_HORA", 30)
+CLIENTE_MAX_CHARS_MENSAJE = _int_env("CLIENTE_MAX_CHARS_MENSAJE", 2000)
+CLIENTE_SESION_TTL_MIN = _int_env("CLIENTE_SESION_TTL_MIN", 120)
+CLIENTE_MAX_SESIONES_USUARIO = _int_env("CLIENTE_MAX_SESIONES_USUARIO", 3)
+CLIENTE_AUTH_CACHE_SEG = _int_env("CLIENTE_AUTH_CACHE_SEG", 300)

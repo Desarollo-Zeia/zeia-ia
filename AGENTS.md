@@ -21,6 +21,11 @@ cli.py                  Chat en terminal (--base energia|ambiental)
 webapp.py               App web (FastAPI): chat + gráficos + voz + MONITOR EN VIVO
                         (/monitor, /api/monitor/*) + reportes /reporte-semanal y
                         /reporte-gateways (con /pdf) → python webapp.py (:8000)
+api_cliente.py          ★ Chat para CLIENTES del dashboard (tanstack-zeia), :8010:
+                        token del login Django (/user/me/), sesiones con dueño,
+                        límite/hora, auditoría (data/cliente_chat.sqlite); consulta
+                        como ia_reader sobre el esquema `ia` filtrado por empresa
+                        (sql/ia_schema.sql). Ver docs/chat_cliente.md
 web/static/index.html   UI de chat (selector de MÓDULO + modelo, chips, 🎙 modo
                         conversación por voz con VAD: detecta habla/silencio)
 web/static/monitor.html Monitor EN VIVO (salud de datos): tablero "TV" con TODOS
