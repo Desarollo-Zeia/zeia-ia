@@ -54,7 +54,8 @@ def get_engine(base: str | None = None) -> Engine:
                     # ~25s por punto en este servidor; 120s da margen para
                     # consultas multi-punto sin exponer la DB a consultas locas.
                     "-c statement_timeout=120000 "
-                    f"-c application_name=zeia-agent-{cfg.name}"
+                    + ("-c search_path=ia " if cfg.name == config.IA_DB.name else "")
+                    + f"-c application_name=zeia-agent-{cfg.name}"
                 )
             },
         )
@@ -97,18 +98,81 @@ def _has_limit(sql: str) -> bool:
     )
 
 
-def run_query(sql: str, base: str | None = None, max_rows: int = 200, max_chars: int = 12000) -> dict:
-    """Ejecuta un SELECT seguro en la base pedida y devuelve dict con columnas,
-    filas y metadatos."""
-    safe_sql = validate_sql(sql)
+# ---------- Modo cliente (api_cliente.py): rol ia_reader + esquema ia ----------
+#
+# La seguridad real está en la base (sql/ia_schema.sql): ia_reader solo ve las
+# vistas de `ia`, filtradas por `SET LOCAL ia.enterprise_ids`, y no puede
+# ejecutar set_config(). Esto es una segunda capa: rechazar a nivel de texto
+# lo que intenta salir del esquema `ia` o tocar la variable de la empresa.
+CLIENTE_FORBIDDEN = re.compile(
+    r"(set_config|current_setting|\bpg_|information_schema|\bpublic\s*\.|"
+    r"\bia_auth\b|dblink|\blo_|u&)",
+    re.IGNORECASE,
+)
+
+
+def validate_sql_cliente(sql: str) -> str:
+    """validate_sql() + restricciones del modo cliente."""
+    cleaned = validate_sql(sql)
+    if CLIENTE_FORBIDDEN.search(cleaned):
+        raise UnsafeQueryError(
+            "La consulta usa funciones o esquemas no permitidos. Usa solo las "
+            "tablas del esquema de datos disponible."
+        )
+    return cleaned
+
+
+def normalize_enterprise_ids(enterprise_ids) -> str:
+    """'1,13' a partir de una lista de ids. Solo enteros positivos: el valor
+    va dentro de un SET LOCAL (no admite parámetros) y nunca debe venir de
+    texto del usuario."""
+    ids = sorted({int(i) for i in enterprise_ids})
+    if not ids or any(i <= 0 for i in ids):
+        raise ValueError("enterprise_ids vacío o inválido")
+    return ",".join(str(i) for i in ids)
+
+
+def _tenant_conn(enterprise_ids):
+    """Transacción en IA_DB con la empresa fijada SOLO para esa transacción."""
+    ids = normalize_enterprise_ids(enterprise_ids)
+    conn = get_engine(config.IA_DB.name).begin()
+    return conn, ids
+
+
+def run_query_cliente(sql: str, enterprise_ids, max_rows: int = 200,
+                      max_chars: int = 12000) -> dict:
+    """Como run_query(), pero como ia_reader y con la empresa del usuario."""
+    safe_sql = validate_sql_cliente(sql)
     if not _has_limit(safe_sql) and safe_sql.lower().startswith(("select", "with", "table")):
         safe_sql = f"{safe_sql} LIMIT {max_rows + 1}"
-
-    with get_engine(base).connect() as conn:
+    ctx, ids = _tenant_conn(enterprise_ids)
+    with ctx as conn:
+        conn.execute(text(f"SET LOCAL ia.enterprise_ids = '{ids}'"))
         result = conn.execute(text(safe_sql))
         columns = list(result.keys())
         rows = [list(r) for r in result.fetchmany(max_rows + 1)]
+    return _format_result(columns, rows, max_rows, max_chars)
 
+
+def query_cliente_interno(sql: str, enterprise_ids, params: dict | None = None) -> list[dict]:
+    """SQL escrito por NOSOTROS (no por el LLM) con la empresa del usuario,
+    p. ej. el contexto de sedes/puntos que se inyecta al prompt."""
+    ctx, ids = _tenant_conn(enterprise_ids)
+    with ctx as conn:
+        conn.execute(text(f"SET LOCAL ia.enterprise_ids = '{ids}'"))
+        result = conn.execute(text(sql), params or {})
+        return [dict(r._mapping) for r in result]
+
+
+def list_tables_cliente() -> list[dict]:
+    return list_tables("ia", base=config.IA_DB.name)
+
+
+def describe_table_cliente(table: str) -> dict:
+    return describe_table("ia", table, base=config.IA_DB.name)
+
+
+def _format_result(columns: list, rows: list, max_rows: int, max_chars: int) -> dict:
     truncated = len(rows) > max_rows
     rows = rows[:max_rows]
 
@@ -129,6 +193,21 @@ def run_query(sql: str, base: str | None = None, max_rows: int = 200, max_chars:
             out = {"columns": columns, "rows": rows, "row_count": len(rows), "truncated": True}
         out["note"] = "Resultado recortado por tamaño; refina la consulta o agrega filtros/LIMIT."
     return out
+
+
+def run_query(sql: str, base: str | None = None, max_rows: int = 200, max_chars: int = 12000) -> dict:
+    """Ejecuta un SELECT seguro en la base pedida y devuelve dict con columnas,
+    filas y metadatos."""
+    safe_sql = validate_sql(sql)
+    if not _has_limit(safe_sql) and safe_sql.lower().startswith(("select", "with", "table")):
+        safe_sql = f"{safe_sql} LIMIT {max_rows + 1}"
+
+    with get_engine(base).connect() as conn:
+        result = conn.execute(text(safe_sql))
+        columns = list(result.keys())
+        rows = [list(r) for r in result.fetchmany(max_rows + 1)]
+
+    return _format_result(columns, rows, max_rows, max_chars)
 
 
 # ---------- Utilidades de introspección (usadas por las herramientas) ----------

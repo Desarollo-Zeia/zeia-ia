@@ -151,16 +151,78 @@ TOOL_SPECS = [
 
 MAX_TOOL_RESULT_CHARS = 12000
 
+# Herramientas del chat para clientes: sin PDFs (son facturas de un cliente
+# concreto) ni list_schemas (solo existe el esquema de datos de la empresa).
+_NO_CLIENTE = {"list_documents", "extract_pdf_text", "list_schemas"}
+_CLIENTE_OVERRIDES = {
+    "list_tables": {
+        "type": "function",
+        "function": {
+            "name": "list_tables",
+            "description": "Lista las tablas disponibles con datos de la empresa.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    "describe_table": {
+        "type": "function",
+        "function": {
+            "name": "describe_table",
+            "description": "Devuelve columnas y tipos de una tabla disponible.",
+            "parameters": {
+                "type": "object",
+                "properties": {"table": {"type": "string"}},
+                "required": ["table"],
+            },
+        },
+    },
+}
+TOOL_SPECS_CLIENTE = [
+    _CLIENTE_OVERRIDES.get(t["function"]["name"], t)
+    for t in TOOL_SPECS
+    if t["function"]["name"] not in _NO_CLIENTE
+]
 
-def dispatch(name: str, arguments_json: str, base: str | None = None) -> str:
-    """Ejecuta la herramienta pedida y devuelve el resultado como string JSON."""
+
+def _dispatch_cliente(name: str, args: dict, enterprise_ids) -> dict:
+    if name == "list_tables":
+        return db.list_tables_cliente()
+    if name == "describe_table":
+        return db.describe_table_cliente(args["table"])
+    if name == "run_query":
+        return db.run_query_cliente(args["sql"], enterprise_ids)
+    if name == "render_chart":
+        return _RENDER_CHART_OK
+    return {"error": f"Herramienta no disponible: {name}"}
+
+
+_RENDER_CHART_OK = {
+    "ok": (
+        "gráfico registrado. La respuesta final va en formato CARD: "
+        "título, 1-3 frases con las cifras clave y el gráfico como "
+        "detalle. No repitas los datos del gráfico en listas ni "
+        "incluyas enlaces ni menciones la herramienta en el "
+        "texto: el gráfico se muestra automáticamente. "
+        "Máximo 1 línea '💡 ...' al final."
+    )
+}
+
+
+def dispatch(name: str, arguments_json: str, base: str | None = None,
+             enterprise_ids=None) -> str:
+    """Ejecuta la herramienta pedida y devuelve el resultado como string JSON.
+
+    Con `enterprise_ids` (chat de clientes) solo corren las herramientas de
+    TOOL_SPECS_CLIENTE, como ia_reader y filtradas por esas empresas.
+    """
     try:
         args = json.loads(arguments_json or "{}")
     except json.JSONDecodeError:
         return json.dumps({"error": "Argumentos JSON inválidos"})
 
     try:
-        if name == "list_documents":
+        if enterprise_ids is not None:
+            result = _dispatch_cliente(name, args, enterprise_ids)
+        elif name == "list_documents":
             result = pdf_tools.list_documents()
         elif name == "extract_pdf_text":
             result = pdf_tools.extract_pdf_text(
