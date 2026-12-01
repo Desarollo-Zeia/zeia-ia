@@ -81,7 +81,7 @@ class SpeakRequest(BaseModel):
 
 # Movidas a src/charts.py (las usa también api_cliente.py); se re-exportan
 # aquí para no romper a quien las importe desde webapp.
-from src.charts import _to_number, sanitize_chart  # noqa: E402,F401
+from src.charts import _to_number, sanitize_chart, sanitize_charts  # noqa: E402,F401
 
 
 def get_agent(session_id: str, model: Optional[str],
@@ -152,7 +152,7 @@ def chat(req: ChatRequest):
     model = req.model if req.model in valid_models else None
     agent = get_agent(session_id, model, base=req.base, persona=req.persona)
     result = agent.ask(req.message)
-    charts = [c for c in (sanitize_chart(s) for s in result.charts) if c]
+    charts = sanitize_charts(result.charts)
     return {
         "session_id": session_id,
         "answer": result.answer,
@@ -208,7 +208,7 @@ def dashboard_preset(req: PresetRequest):
     for i, pregunta in enumerate(preguntas):
         agent = EnergyAgent(base=cfg.name, persona=persona)
         result = agent.ask(pregunta)
-        charts = [c for c in (sanitize_chart(s) for s in result.charts) if c]
+        charts = sanitize_charts(result.charts)
         cards.append({
             "id": uuid.uuid4().hex[:8],
             "prompt": pregunta,

@@ -33,7 +33,7 @@ filas si no se fijó la empresa. `validate_sql_cliente()` es una segunda capa.
 | `src/prompts.py` | `SYSTEM_PROMPT_CLIENTE`, `NOTAS_POR_EMPRESA`, `build_prompt_cliente()` |
 | `src/db.py` | `run_query_cliente`, `validate_sql_cliente`, `query_cliente_interno` |
 | `src/tools.py` | `TOOL_SPECS_CLIENTE`, `dispatch(..., enterprise_ids=)` |
-| `src/charts.py` | `sanitize_chart` (antes en webapp.py) |
+| `src/charts.py` | `sanitize_chart` / `sanitize_charts` (saneado y dedup; antes en webapp.py) |
 | `sql/ia_schema.sql` / `sql/ia_schema_revert.sql` | Roles, esquema y vistas / reversa |
 | `scripts/verificar_aislamiento.py` | Chequeos de permisos, aislamiento y rendimiento |
 | `tests/test_chat_cliente.py` | Pruebas sin base ni red |
@@ -67,7 +67,7 @@ Todas las rutas (salvo health) requieren `Authorization: Token <token>`.
 | POST | `/api/cliente/reset` | `{ session_id }` | `{ ok: true }` |
 
 - `answer`: Markdown. `error`: `null` o `"incompleto"` (respuesta parcial).
-- `charts[]`: `{ chart_type: 'line'|'bar'|'area'|'pie', title, x: string[], series: [{name, data: (number|null)[]}], y_unit }`.
+- `charts[]`: `{ chart_type: 'line'|'bar'|'area'|'pie', title, x: string[], series: [{name, data: (number|null)[]}], y_unit }`. El backend sanea y deduplica por contenido (1 y 1.0 cuentan como el mismo dato).
 - Errores: 400 mensaje vacío/largo · 401 token inválido · 403 sin energía,
   sin empresa o sin módulo · 404 sesión ajena o vencida · 429 límite por hora ·
   502 falló el modelo · 503 base no disponible. El cuerpo es `{ detail }`.

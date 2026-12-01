@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from src import auth_cliente, config, contexto_cliente, prompts
 from src.agent import EnergyAgent, TenantContext
-from src.charts import sanitize_chart
+from src.charts import sanitize_charts
 from src.sesiones_cliente import LimiteUso, SesionesCliente, auditar
 
 app = FastAPI(title="ZEIA - Asistente IA para clientes", docs_url=None, redoc_url=None)
@@ -140,7 +140,7 @@ def chat(req: ChatRequest, user: auth_cliente.UserContext = Depends(usuario_actu
     return {
         "session_id": sesion.session_id,
         "answer": result.answer,
-        "charts": [c for c in (sanitize_chart(s) for s in result.charts) if c],
+        "charts": sanitize_charts(result.charts),
         "error": "incompleto" if result.error else None,
     }
 

@@ -16,6 +16,7 @@ import argparse
 import os
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,7 +60,7 @@ def en_tenant(conn, ids, sql, params=None):
     return conn.execute(text(sql), params or {})
 
 
-def esperado_admin(admin, eid: int, dias: int) -> dict[str, int]:
+def esperado_admin(admin, eid: int, desde: datetime, hasta: datetime) -> dict[str, int]:
     """Conteos esperados de una empresa calculados directo en public."""
     base = """
       WITH hq AS (SELECT id FROM enterprises_energyheadquarter WHERE enterprise_id = :e),
@@ -73,10 +74,15 @@ def esperado_admin(admin, eid: int, dias: int) -> dict[str, int]:
         "devices_device": "SELECT count(*) FROM dv",
         "enterprises_measurementpoint": "SELECT count(*) FROM mp",
         "readings_reading": "SELECT count(*) FROM readings_reading WHERE measurement_point_id IN "
-                            "(SELECT id FROM mp) AND created_at >= now() - make_interval(days => :d)",
+                            "(SELECT id FROM mp) AND created_at >= :desde AND created_at < :hasta",
+        "alerts_alert": "SELECT count(*) FROM alerts_alert a "
+                        "JOIN readings_reading r ON r.id = a.reading_id "
+                        "WHERE a.created_at >= :desde AND a.created_at < :hasta "
+                        "AND r.measurement_point_id IN (SELECT id FROM mp)",
     }
     with admin.connect() as c:
-        return {k: c.execute(text(base + v), {"e": eid, "d": dias}).scalar() for k, v in q.items()}
+        return {k: c.execute(text(base + v), {"e": eid, "desde": desde, "hasta": hasta}).scalar()
+                for k, v in q.items()}
 
 
 def main() -> int:
@@ -125,27 +131,28 @@ def main() -> int:
             "SELECT DISTINCT e.id, e.name FROM enterprises_enterprise e "
             "JOIN enterprises_energyheadquarter h ON h.enterprise_id = e.id ORDER BY e.id")).all()
 
-    print(f"\n4. Aislamiento por empresa (lecturas de los últimos {args.dias} días)")
+    hasta = datetime.now(timezone.utc)
+    desde = hasta - timedelta(days=args.dias)
+    print(f"\n4. Aislamiento por empresa (ventana de {args.dias} días: "
+          f"{desde:%Y-%m-%d %H:%M} a {hasta:%Y-%m-%d %H:%M} UTC)")
     for eid, nombre in empresas:
-        esperado = esperado_admin(admin, eid, args.dias)
+        esperado = esperado_admin(admin, eid, desde, hasta)
         with reader.begin() as c:
             ents = {r[0] for r in en_tenant(c, [eid], "SELECT id FROM enterprises_enterprise")}
             hq_ents = {r[0] for r in c.execute(text(
                 "SELECT DISTINCT enterprise_id FROM enterprises_energyheadquarter"))}
-            visto = {
-                k: c.execute(text(
-                    "SELECT count(*) FROM readings_reading WHERE created_at >= now() - make_interval(days => :d)"
-                    if k == "readings_reading" else f"SELECT count(*) FROM {k}"), {"d": args.dias}).scalar()
-                for k in esperado
-            }
-            # Las alertas solo pueden apuntar a lecturas de sus propios puntos
-            ajenas = c.execute(text(
-                "SELECT count(*) FROM alerts_alert a WHERE NOT EXISTS ("
-                " SELECT 1 FROM readings_reading r WHERE r.id = a.reading_id)")).scalar()
+            visto = {}
+            for k in esperado:
+                if k in ("readings_reading", "alerts_alert"):
+                    visto[k] = c.execute(text(
+                        f"SELECT count(*) FROM {k} "
+                        "WHERE created_at >= :desde AND created_at < :hasta"),
+                        {"desde": desde, "hasta": hasta}).scalar()
+                else:
+                    visto[k] = c.execute(text(f"SELECT count(*) FROM {k}")).scalar()
         check(ents == {eid} and hq_ents <= {eid}, f"[{eid} {nombre}] solo ve su empresa")
         for k in esperado:
             check(visto[k] == esperado[k], f"[{eid} {nombre}] {k}: {visto[k]} = {esperado[k]}")
-        check(ajenas == 0, f"[{eid} {nombre}] alertas sin lectura propia: {ajenas}")
 
     print("\n5. Rendimiento: consumo diario de 30 días por la vista vs directo")
     if empresas:
