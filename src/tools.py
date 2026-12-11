@@ -197,14 +197,31 @@ def _dispatch_cliente(name: str, args: dict, enterprise_ids) -> dict:
 
 _RENDER_CHART_OK = {
     "ok": (
-        "gráfico registrado. La respuesta final va en formato CARD: "
-        "título, 1-3 frases con las cifras clave y el gráfico como "
-        "detalle. No repitas los datos del gráfico en listas ni "
-        "incluyas enlaces ni menciones la herramienta en el "
-        "texto: el gráfico se muestra automáticamente. "
-        "Máximo 1 línea '💡 ...' al final."
+        "Gráfico registrado. No llames más herramientas: la respuesta final va "
+        "en formato CARD: título, 1-3 frases con las cifras clave y el gráfico "
+        "como detalle. No repitas los datos del gráfico en listas ni incluyas "
+        "enlaces ni menciones la herramienta en el texto: el gráfico se muestra "
+        "automáticamente. Máximo 1 línea '💡 ...' al final."
     )
 }
+
+
+def _sql_error_hint(error: Exception) -> str:
+    """Pista accionable para los errores de dialecto que más repite el modelo."""
+    mensaje = str(error)
+    if "extract(unknown, unknown) is not unique" in mensaje:
+        return ("Castea el literal de EXTRACT: EXTRACT(HOUR FROM TIMESTAMP '...') "
+                "o EXTRACT(DOW FROM DATE '...').")
+    if "round(double precision, integer) does not exist" in mensaje:
+        return "Castea a numeric antes de redondear: ROUND(valor::numeric, 2)."
+    if "canceling statement due to statement timeout" in mensaje:
+        return ("La consulta tardó demasiado. Para un mes completo usa "
+                "enterprises_billingcycle.total_consumption/total_amount; para "
+                "readings reduce el rango o filtra por los puntos principales.")
+    if "headquarter_id" in mensaje and "does not exist" in mensaje:
+        return ("En enterprises_billingcycle la sede se une por "
+                "energy_headquarter_id, no headquarter_id.")
+    return ""
 
 
 def dispatch(name: str, arguments_json: str, base: str | None = None,
@@ -240,18 +257,9 @@ def dispatch(name: str, arguments_json: str, base: str | None = None,
             result = db.run_query(args["sql"], base=base)
         elif name == "render_chart":
             # El gráfico no se ejecuta aquí: el caller (agente/web) lo captura
-            # de los argumentos de la tool call.
-            # El mensaje de vuelta guía al modelo a no olvidar el texto.
-            result = {
-                "ok": (
-                    "gráfico registrado. La respuesta final va en formato CARD: "
-                    "título, 1-3 frases con las cifras clave y el gráfico como "
-                    "detalle. No repitas los datos del gráfico en listas ni "
-                    "incluyas enlaces ni menciones la herramienta en el "
-                    "texto: el gráfico se muestra automáticamente. "
-                    "Máximo 1 línea '💡 ...' al final."
-                )
-            }
+            # de los argumentos de la tool call. El mensaje de vuelta guía al
+            # modelo a cerrar con texto y no repetir la herramienta.
+            result = _RENDER_CHART_OK
         else:
             result = {"error": f"Herramienta desconocida: {name}"}
     except db.UnsafeQueryError as e:
@@ -260,8 +268,11 @@ def dispatch(name: str, arguments_json: str, base: str | None = None,
         result = {"error": f"Falta el argumento {e}"}
     except Exception as e:
         # Errores de SQL (sintaxis, columnas inexistentes...) se devuelven al
-        # modelo para que los corrija.
+        # modelo para que los corrija, con una pista cuando es un error típico.
         result = {"error": f"{type(e).__name__}: {e}"}
+        hint = _sql_error_hint(e)
+        if hint:
+            result["hint"] = hint
 
     out = json.dumps(result, ensure_ascii=False, default=str)
     if len(out) > MAX_TOOL_RESULT_CHARS:

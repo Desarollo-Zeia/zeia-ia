@@ -183,6 +183,17 @@ CLIENTE_CORS_ORIGINS = [
 ]
 CLIENTE_MODEL = os.getenv("CLIENTE_MODEL", DEFAULT_MODEL).strip()
 CLIENTE_PERSONA = os.getenv("CLIENTE_PERSONA", "gerente").strip()
+# Guardián anti-bucle del chat de clientes: máximo de iteraciones, rondas de
+# herramientas antes de forzar la respuesta final, gráficos por respuesta y
+# si se cierra en cuanto hay un gráfico (lo normal) o se dejan varios.
+CLIENTE_MAX_ITERACIONES = _int_env("CLIENTE_MAX_ITERACIONES", 8)
+CLIENTE_MAX_RONDAS_TOOLS = _int_env("CLIENTE_MAX_RONDAS_TOOLS", 5)
+CLIENTE_MAX_GRAFICOS = _int_env("CLIENTE_MAX_GRAFICOS", 3)
+CLIENTE_FORZAR_FINAL_TRAS_GRAFICO = _bool_env(
+    "CLIENTE_FORZAR_FINAL_TRAS_GRAFICO", "true")
+# Tope de tiempo por consulta del chat de clientes. Las consultas normales
+# (día/semana) tardan < 20 s; un mes completo se responde con billingcycle.
+CLIENTE_DB_TIMEOUT_MS = _int_env("CLIENTE_DB_TIMEOUT_MS", 45000)
 # URL del módulo en energy_modules (frontend_url). Vacío = no exigir módulo
 # (útil en local mientras el módulo no exista en Django).
 CLIENTE_MODULO_URL = os.getenv("CLIENTE_MODULO_URL", "").strip().strip("/")

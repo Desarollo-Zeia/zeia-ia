@@ -29,6 +29,16 @@ _SQL_PUNTOS = f"""
     ORDER BY d.electrical_panel_id, mp.id
     LIMIT {MAX_PUNTOS + 1}
 """
+_SQL_CICLOS = """
+    SELECT bc.name, bc.start_date, bc.end_date, bc.total_consumption,
+           bc.total_amount, eh.name AS headquarter_name
+    FROM enterprises_billingcycle bc
+    JOIN enterprises_energyheadquarter eh ON eh.id = bc.energy_headquarter_id
+    WHERE bc.billing_type = 'energy'
+      AND bc.total_consumption IS NOT NULL
+    ORDER BY bc.start_date DESC, eh.name
+    LIMIT 60
+"""
 
 
 @dataclass(frozen=True)
@@ -41,7 +51,45 @@ def _estado(activo) -> str:
     return "" if activo else " (inactivo)"
 
 
-def formatear(empresas, sedes, tableros, puntos) -> str:
+def _lineas_ciclos(ciclos) -> list[str]:
+    """Resumen de los últimos ciclos de facturación de energía, por sede."""
+    grupos: dict[tuple, list[dict]] = {}
+    for ciclo in ciclos or []:
+        clave = (ciclo.get("name"), ciclo.get("start_date"), ciclo.get("end_date"))
+        grupos.setdefault(clave, []).append(ciclo)
+    if not grupos:
+        return []
+
+    lineas = ["", "## Facturación mensual (ciclos de energía)"]
+    for (nombre, desde, hasta), items in list(grupos.items())[:12]:
+        detalles = []
+        total_kwh = 0.0
+        total_soles = 0.0
+        for ciclo in items:
+            kwh = ciclo.get("total_consumption")
+            if kwh is None:
+                continue
+            kwh = float(kwh)
+            texto = f"{ciclo.get('headquarter_name') or 'Sede'} {kwh:,.1f} kWh"
+            monto = ciclo.get("total_amount")
+            if monto is not None:
+                monto = float(monto)
+                texto += f" / S/ {monto:,.2f}"
+                total_soles += monto
+            total_kwh += kwh
+            detalles.append(texto)
+        if not detalles:
+            continue
+        periodo = f" ({desde} a {hasta})" if desde and hasta else ""
+        linea = f"- {nombre or 'Ciclo'}{periodo}: " + "; ".join(detalles)
+        linea += f". Total: {total_kwh:,.1f} kWh"
+        if total_soles:
+            linea += f" / S/ {total_soles:,.2f}"
+        lineas.append(linea)
+    return lineas if len(lineas) > 2 else []
+
+
+def formatear(empresas, sedes, tableros, puntos, ciclos=None) -> str:
     """Texto compacto del inventario (función pura, testeable sin base)."""
     lineas = []
     truncado = len(puntos) > MAX_PUNTOS
@@ -61,6 +109,7 @@ def formatear(empresas, sedes, tableros, puntos) -> str:
         lineas.append("El usuario no tiene sedes con datos de energía.")
     if truncado:
         lineas.append(f"(Se muestran {MAX_PUNTOS} puntos; consulta el resto en la base.)")
+    lineas.extend(_lineas_ciclos(ciclos))
     lineas.append("Toda la base que ves contiene SOLO estos datos.")
     return "\n".join(lineas)
 
@@ -70,7 +119,8 @@ def cargar(enterprise_ids) -> ContextoEmpresa:
     sedes = db.query_cliente_interno(_SQL_SEDES, enterprise_ids)
     tableros = db.query_cliente_interno(_SQL_TABLEROS, enterprise_ids)
     puntos = db.query_cliente_interno(_SQL_PUNTOS, enterprise_ids)
+    ciclos = db.query_cliente_interno(_SQL_CICLOS, enterprise_ids)
     return ContextoEmpresa(
         empresas=[{"id": e["id"], "name": e["name"]} for e in empresas],
-        texto=formatear(empresas, sedes, tableros, puntos),
+        texto=formatear(empresas, sedes, tableros, puntos, ciclos),
     )

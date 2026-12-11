@@ -130,8 +130,13 @@ Facturación:
 - enterprises_billingdata: tarifas por sede (cargo fijo mensual, S//kWh punta y
   fuera punta, cargos por potencia, recargo por energía reactiva > 30%,
   currency PEN, energy_unit kWh, power_unit kW).
-- enterprises_billingcycle: ciclos de facturación por sede (start_date,
-  end_date, is_current).
+- enterprises_billingcycle: ciclos de facturación por sede (name, start_date,
+  end_date, is_current, energy_headquarter_id, billing_type energy/water,
+  total_consumption, total_amount). Para consumo o costo MENSUAL usa el ciclo de energía
+  (billing_type = 'energy') y su total_consumption/total_amount; NO sumes
+  readings de todo el mes (es muy lento). Aclara que el dato es del ciclo de
+  facturación y muestra sus fechas. Para un mes calendario exacto, usa
+  readings solo si el cliente lo pide explícitamente.
 - enterprises_power: potencia contratada/instalada/máxima por sede (kW).
 
 Contexto tarifario Perú: horas punta típicas de concesionarias (p. ej. Luz del
@@ -652,7 +657,18 @@ def _construir_prompt_cliente(p: str) -> str:
     return p
 
 
-SYSTEM_PROMPT_CLIENTE = _construir_prompt_cliente(SYSTEM_PROMPT)
+_HINTS_SQL_CLIENTE = """
+
+## Errores comunes de PostgreSQL (evítalos)
+- Si usas EXTRACT con un literal, castea el tipo:
+  `EXTRACT(HOUR FROM TIMESTAMP '2026-12-01 12:00:00-05')`,
+  `EXTRACT(DOW FROM DATE '2026-12-01')`.
+- Para redondear con decimales, castea a numeric:
+  `ROUND(valor::numeric, 2)`.
+- Si una consulta falla, corrige el error exacto; no repitas la misma consulta.
+"""
+
+SYSTEM_PROMPT_CLIENTE = _construir_prompt_cliente(SYSTEM_PROMPT) + _HINTS_SQL_CLIENTE
 
 # Reglas de negocio de una empresa concreta: se inyectan SOLO a esa empresa
 # (clave = enterprises_enterprise.id).
@@ -669,5 +685,14 @@ def build_prompt_cliente(contexto: str, enterprise_ids, persona: str | None = No
     bloque = "## Contexto del usuario\n" + contexto.strip()
     if notas:
         bloque += "\n\n## Reglas de su empresa\n" + "\n\n".join(notas)
+    bloque += (
+        "\n\n## Regla para periodos mensuales\n"
+        "Si la pregunta es sobre un mes completo, 'mes pasado', una comparación "
+        "mensual o un costo mensual, usa los totales de 'Facturación mensual' "
+        "de este contexto (total_consumption y total_amount). NO ejecutes SQL "
+        "sobre readings_reading para un mes completo: es muy lento. Aclara que "
+        "el dato es del ciclo de facturación y muestra sus fechas. No agrupes "
+        "billingcycle por start_date; el nombre del ciclo es el mes facturado."
+    )
     prompt = SYSTEM_PROMPT_CLIENTE.replace("## Cómo trabajar", bloque + "\n\n## Cómo trabajar", 1)
     return prompt + PERSONA_SUFFIXES.get(persona or "gerente", "")

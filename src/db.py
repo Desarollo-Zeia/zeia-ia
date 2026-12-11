@@ -44,16 +44,21 @@ def get_engine(base: str | None = None) -> Engine:
             port=cfg.port,
             database=cfg.dbname,
         )
+        timeout_ms = (
+            config.CLIENTE_DB_TIMEOUT_MS
+            if cfg.name == config.IA_DB.name
+            else 120000
+        )
         _engines[cfg.name] = create_engine(
             url,
             pool_pre_ping=True,
             connect_args={
                 "options": (
                     "-c default_transaction_read_only=on "
-                    # Análisis de varios meses sobre ~120k lecturas/punto toma
-                    # ~25s por punto en este servidor; 120s da margen para
-                    # consultas multi-punto sin exponer la DB a consultas locas.
-                    "-c statement_timeout=120000 "
+                    # El chat interno conserva 120s. El chat de clientes usa
+                    # 45s: un mes completo se responde con billingcycle y una
+                    # consulta cruda de un mes no debe bloquear la respuesta.
+                    f"-c statement_timeout={timeout_ms} "
                     + ("-c search_path=ia " if cfg.name == config.IA_DB.name else "")
                     + f"-c application_name=zeia-agent-{cfg.name}"
                 )
@@ -148,7 +153,9 @@ def run_query_cliente(sql: str, enterprise_ids, max_rows: int = 200,
     ctx, ids = _tenant_conn(enterprise_ids)
     with ctx as conn:
         conn.execute(text(f"SET LOCAL ia.enterprise_ids = '{ids}'"))
-        result = conn.execute(text(safe_sql))
+        # exec_driver_sql evita que SQLAlchemy interprete literales como
+        # '00:00' como bind params (:00) en el SQL que escribe el LLM.
+        result = conn.exec_driver_sql(safe_sql)
         columns = list(result.keys())
         rows = [list(r) for r in result.fetchmany(max_rows + 1)]
     return _format_result(columns, rows, max_rows, max_chars)
@@ -203,7 +210,9 @@ def run_query(sql: str, base: str | None = None, max_rows: int = 200, max_chars:
         safe_sql = f"{safe_sql} LIMIT {max_rows + 1}"
 
     with get_engine(base).connect() as conn:
-        result = conn.execute(text(safe_sql))
+        # Igual que en modo cliente: el SQL lo escribe el LLM y puede tener
+        # literales con ":" (p. ej. '00:00'), que no son bind params.
+        result = conn.exec_driver_sql(safe_sql)
         columns = list(result.keys())
         rows = [list(r) for r in result.fetchmany(max_rows + 1)]
 
