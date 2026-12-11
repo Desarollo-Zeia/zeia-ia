@@ -257,16 +257,18 @@ class SesionesYLimite(unittest.TestCase):
 
 
 class FakeAgent:
-    def __init__(self, answer="### Consumo\nOK", error=None):
+    def __init__(self, answer="### Consumo\nOK", error=None, charts=None):
         self.answer, self.error, self.preguntas = answer, error, []
+        self.charts = charts if charts is not None else [
+            {"chart_type": "bar", "title": "t", "x": ["a"],
+             "series": [{"name": "kWh", "data": ["1,200.5"]}]}]
 
     def ask(self, pregunta):
         self.preguntas.append(pregunta)
         return SimpleNamespace(
             answer=self.answer, error=self.error, queries=["SELECT 1"],
             usage={"prompt_tokens": 1, "completion_tokens": 1},
-            charts=[{"chart_type": "bar", "title": "t", "x": ["a"],
-                     "series": [{"name": "kWh", "data": ["1,200.5"]}]}],
+            charts=self.charts,
         )
 
 
@@ -297,6 +299,21 @@ class ApiCliente(unittest.TestCase):
                               json={"message": "y hoy", "session_id": body["session_id"]})
         self.assertEqual(r2.status_code, 200)
         self.assertEqual(self.agente.preguntas, ["consumo de ayer", "y hoy"])
+
+    def test_graficos_duplicados_se_deduplican(self):
+        grafico = {"chart_type": "pie", "title": "Distribución",
+                   "x": ["a", "b"],
+                   "series": [{"name": "kWh", "data": [1, 2]}]}
+        # El modelo repite el mismo gráfico, incluso con los números como
+        # texto; tras sanear y comparar por contenido debe quedar uno solo.
+        copia = {**grafico, "series": [{"name": "kWh", "data": ["1", "2"]}]}
+        otro = {**grafico, "title": "Otro"}
+        self.agente = FakeAgent(charts=[grafico, copia, grafico, otro])
+        r = self.client.post("/api/cliente/chat", json={"message": "a"})
+        self.assertEqual(r.status_code, 200)
+        charts = r.json()["charts"]
+        self.assertEqual([c["title"] for c in charts], ["Distribución", "Otro"])
+        self.assertEqual(charts[0]["series"][0]["data"], [1, 2])
 
     def test_sesion_ajena_404(self):
         sid = self.client.post("/api/cliente/chat", json={"message": "hola"}).json()["session_id"]
