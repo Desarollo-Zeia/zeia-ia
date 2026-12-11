@@ -128,8 +128,11 @@ Tablas de datos:
 
 Facturación:
 - enterprises_billingdata: tarifas por sede (cargo fijo mensual, S//kWh punta y
-  fuera punta, cargos por potencia, recargo por energía reactiva > 30%,
-  currency PEN, energy_unit kWh, power_unit kW).
+  fuera punta, charge_for_active_energy para tarifa única, cargos por potencia,
+  recargo por energía reactiva > 30%, currency PEN, energy_unit kWh,
+  power_unit kW). Si las tarifas punta/fuera punta son NULL, usa
+  charge_for_active_energy. Si todas son NULL, NO inventes una tarifa: entrega
+  kWh y aclara que falta la tarifa registrada.
 - enterprises_billingcycle: ciclos de facturación por sede (name, start_date,
   end_date, is_current, energy_headquarter_id, billing_type energy/water,
   total_consumption, total_amount). Para consumo o costo MENSUAL usa el ciclo de energía

@@ -150,6 +150,7 @@ class PromptCliente(unittest.TestCase):
         p = prompts.build_prompt_cliente("Empresa: Demo (id 999)", [999])
         self.assertIn("EXTRACT(HOUR FROM TIMESTAMP", p)
         self.assertIn("ROUND(valor::numeric, 2)", p)
+        self.assertIn("charge_for_active_energy", p)
 
     def test_incluye_regla_de_periodos_mensuales(self):
         p = prompts.build_prompt_cliente("Empresa: Demo (id 999)", [999])
