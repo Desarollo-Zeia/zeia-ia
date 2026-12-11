@@ -77,8 +77,15 @@ def crear_agente(user: auth_cliente.UserContext) -> EnergyAgent:
         system_prompt=prompts.build_prompt_cliente(
             ctx.texto, user.enterprise_ids, persona=config.CLIENTE_PERSONA),
     )
-    return EnergyAgent(model=config.CLIENTE_MODEL, persona=config.CLIENTE_PERSONA,
-                       tenant=tenant)
+    return EnergyAgent(
+        model=config.CLIENTE_MODEL,
+        persona=config.CLIENTE_PERSONA,
+        tenant=tenant,
+        max_iterations=config.CLIENTE_MAX_ITERACIONES,
+        max_tool_rounds=config.CLIENTE_MAX_RONDAS_TOOLS,
+        max_charts=config.CLIENTE_MAX_GRAFICOS,
+        force_final_after_chart=config.CLIENTE_FORZAR_FINAL_TRAS_GRAFICO,
+    )
 
 
 @app.get("/api/cliente/health")

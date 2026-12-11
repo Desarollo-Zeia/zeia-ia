@@ -258,7 +258,7 @@ Todos los errores tienen cuerpo JSON `{ "detail": "..." }`.
 | `401` | Falta el header, formato incorrecto, token inválido/vencido | `Falta el header Authorization.` / `Sesión inválida o vencida.` | Limpiar la sesión y redirigir al login. |
 | `403` | Usuario sin `is_user_energy_monitoring`, sin empresas o sin el módulo del asistente | `El usuario no tiene habilitado el monitoreo de energía.` / `El usuario no tiene empresas asignadas.` | Mostrar “Tu usuario no tiene acceso al asistente” y no reintentar. |
 | `404` | `session_id` inexistente, vencido o de otro usuario | `Conversación no encontrada o vencida.` | Limpiar `session_id`, avisar “La conversación venció” y ofrecer empezar de nuevo. |
-| `429` | Límite de 30 preguntas/hora por usuario | `Alcanzaste el límite de preguntas por hora. Intenta más tarde.` | Deshabilitar el envío y mostrar el mensaje; no hay `Retry-After`. |
+| `429` | Límite de preguntas/hora por usuario (piloto: 10) | `Alcanzaste el límite de preguntas por hora. Intenta más tarde.` | Deshabilitar el envío y mostrar el mensaje; no hay `Retry-After`. |
 | `502` | Falló el modelo/OpenRouter o la API de Django no respondió | `El asistente no pudo responder. Intenta de nuevo.` / `No se pudo validar la sesión (API no disponible).` | Mostrar error y permitir reintentar manualmente. |
 | `503` | Base de datos/contexto no disponible | `El asistente no está disponible en este momento.` / `No se pudo cargar la información de la empresa.` | Mostrar “Servicio temporalmente no disponible” y permitir reintentar. |
 
@@ -268,13 +268,15 @@ Timeout de red: si el navegador aborta a los 180 s, muestra “El asistente tard
 
 ## 8. Sesiones y límites
 
+Los valores de esta sección son configurables en el backend. **El piloto usa 10 preguntas/hora, 30 minutos de TTL y 2 sesiones por usuario**; no los hardcodees en el frontend, muéstralos solo como referencia.
+
 - El primer `/chat` sin `session_id` crea una sesión y devuelve un `session_id` de 32 caracteres hex. Guárdalo en el estado de la pantalla y envíalo en cada pregunta posterior.
-- TTL: **120 minutos** de inactividad. Si expira, `/chat` devuelve `404`.
-- Máximo **3 sesiones por usuario**. Al crear la cuarta, el backend elimina la más antigua. Si el usuario tiene varias pestañas, comparten ese límite.
+- TTL: **30 minutos** de inactividad en el piloto (`CLIENTE_SESION_TTL_MIN`). Si expira, `/chat` devuelve `404`.
+- Máximo **2 sesiones por usuario** en el piloto (`CLIENTE_MAX_SESIONES_USUARIO`). Al crear la tercera, el backend elimina la más antigua. Si el usuario tiene varias pestañas, comparten ese límite.
 - Una sesión pertenece al `user_id` y a sus `enterprise_ids`. Otro usuario recibe `404` (no se revela que existe).
 - Las sesiones viven **en memoria** del proceso. Si el backend se reinicia, todos los `session_id` dejan de existir (`404`). El frontend debe estar preparado para empezar una conversación nueva.
 - Las preguntas de una misma sesión se serializan en el servidor; aun así, deshabilita el envío mientras hay una petición en curso.
-- Límite de uso: **30 preguntas por usuario en una ventana deslizante de 1 hora**. Cada `/chat` válido consume una; un `400`/`401`/`403`/`404` no consume. Un `502`/`503` del modelo sí puede consumir.
+- Límite de uso: **10 preguntas por usuario en una ventana deslizante de 1 hora** en el piloto (`CLIENTE_MAX_PREGUNTAS_HORA`). Cada `/chat` válido consume una; un `400`/`401`/`403`/`404` no consume. Un `502`/`503` del modelo sí puede consumir.
 - Mensaje máximo: **2000 caracteres**.
 
 ## 9. Ejemplo de cliente TypeScript

@@ -8,6 +8,7 @@ sesiones con dueño, límite de uso y la API (FastAPI TestClient).
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -27,6 +28,7 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     from fastapi.testclient import TestClient
 
+from src import agent as agent_mod  # noqa: E402
 from src import auth_cliente, config, contexto_cliente, db, prompts, tools  # noqa: E402
 from src.sesiones_cliente import LimiteUso, SesionesCliente, auditar  # noqa: E402
 
@@ -95,6 +97,28 @@ class HerramientasCliente(unittest.TestCase):
                              enterprise_ids=(13,))
         self.assertIn("rechazada por seguridad", out)
 
+    def test_error_sql_incluye_hint(self):
+        error = ValueError("function round(double precision, integer) does not exist")
+        with mock.patch.object(db, "run_query_cliente", side_effect=error):
+            out = tools.dispatch("run_query", '{"sql": "SELECT 1"}', enterprise_ids=(13,))
+        data = json.loads(out)
+        self.assertIn("hint", data)
+        self.assertIn("numeric", data["hint"])
+
+    def test_error_timeout_y_billingcycle_incluyen_hint(self):
+        casos = (
+            (ValueError("canceling statement due to statement timeout"), "billingcycle"),
+            (ValueError("column bc.headquarter_id does not exist"), "energy_headquarter_id"),
+        )
+        for error, esperado in casos:
+            with self.subTest(error=str(error)):
+                with mock.patch.object(db, "run_query_cliente", side_effect=error):
+                    out = tools.dispatch("run_query", '{"sql": "SELECT 1"}',
+                                         enterprise_ids=(13,))
+                data = json.loads(out)
+                self.assertIn("hint", data)
+                self.assertIn(esperado, data["hint"])
+
 
 class PromptCliente(unittest.TestCase):
     def test_no_menciona_otros_clientes(self):
@@ -104,6 +128,36 @@ class PromptCliente(unittest.TestCase):
         self.assertIn("## Contexto del usuario", p)
         self.assertIn("Empresa: Demo (id 999)", p)
         self.assertIn("## Cómo trabajar", p)
+
+    def test_contexto_incluye_ciclos_de_facturacion(self):
+        texto = contexto_cliente.formatear(
+            [{"id": 1, "name": "Acme"}], [], [], [],
+            ciclos=[
+                {"name": "Noviembre 2026", "start_date": "2026-10-29",
+                 "end_date": "2026-11-28", "total_consumption": 8251.51,
+                 "total_amount": 4950.91, "headquarter_name": "Jockey Plaza"},
+                {"name": "Noviembre 2026", "start_date": "2026-10-29",
+                 "end_date": "2026-11-28", "total_consumption": 8755.75,
+                 "total_amount": 5253.45, "headquarter_name": "SITE Barranco"},
+            ])
+        self.assertIn("## Facturación mensual", texto)
+        self.assertIn("Noviembre 2026", texto)
+        self.assertIn("8,251.5 kWh", texto)
+        self.assertIn("Jockey Plaza", texto)
+        self.assertIn("Total: 17,007.3 kWh", texto)
+
+    def test_incluye_hints_de_postgres(self):
+        p = prompts.build_prompt_cliente("Empresa: Demo (id 999)", [999])
+        self.assertIn("EXTRACT(HOUR FROM TIMESTAMP", p)
+        self.assertIn("ROUND(valor::numeric, 2)", p)
+        self.assertIn("charge_for_active_energy", p)
+
+    def test_incluye_regla_de_periodos_mensuales(self):
+        p = prompts.build_prompt_cliente("Empresa: Demo (id 999)", [999])
+        self.assertIn("Regla para periodos mensuales", p)
+        self.assertIn("Facturación mensual", p)
+        self.assertIn("NO ejecutes SQL", p)
+        self.assertIn("energy_headquarter_id", p)
 
     def test_notas_solo_para_su_empresa(self):
         self.assertNotIn("## Reglas de su empresa", prompts.build_prompt_cliente("x", [1]))
@@ -272,6 +326,246 @@ class FakeAgent:
         )
 
 
+class _FakeMessage:
+    def __init__(self, content=None, tool_calls=None):
+        self.content = content
+        self.tool_calls = tool_calls or []
+
+    def model_dump(self, exclude_none=True):
+        data = {"role": "assistant", "content": self.content}
+        if self.tool_calls:
+            data["tool_calls"] = [
+                {"id": tc.id, "type": "function",
+                 "function": {"name": tc.function.name,
+                              "arguments": tc.function.arguments}}
+                for tc in self.tool_calls
+            ]
+        if exclude_none:
+            data = {k: v for k, v in data.items() if v is not None}
+        return data
+
+
+class _FakeCompletions:
+    def __init__(self, respuestas):
+        self.respuestas = list(respuestas)
+        self.llamadas = []
+
+    def create(self, **kwargs):
+        self.llamadas.append(kwargs)
+        if not self.respuestas:
+            raise AssertionError("El agente pidió más respuestas de las previstas")
+        return self.respuestas.pop(0)
+
+
+class _FakeClient:
+    def __init__(self, respuestas):
+        self.chat = SimpleNamespace(completions=_FakeCompletions(respuestas))
+
+
+def _tool_call(name, args, call_id="tc1"):
+    return SimpleNamespace(
+        id=call_id,
+        function=SimpleNamespace(name=name,
+                                arguments=json.dumps(args, ensure_ascii=False)),
+    )
+
+
+def _llm_response(content=None, tool_calls=None, prompt=100, completion=10):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=_FakeMessage(content, tool_calls))],
+        usage=SimpleNamespace(prompt_tokens=prompt, completion_tokens=completion),
+    )
+
+
+class AgenteClienteLoop(unittest.TestCase):
+    """El agente de clientes no debe quedarse repitiendo tool calls."""
+
+    def setUp(self):
+        self._dispatch_patch = mock.patch.object(
+            agent_mod, "dispatch", side_effect=self._dispatch)
+        self.dispatch = self._dispatch_patch.start()
+        self.addCleanup(self._dispatch_patch.stop)
+
+    def _dispatch(self, name, arguments_json, **kwargs):
+        if name == "run_query":
+            return json.dumps({
+                "columns": ["hour", "avg_kw"],
+                "rows": [["0", 5.0], ["1", 7.0], ["2", 6.0]],
+                "row_count": 3,
+                "truncated": False,
+            })
+        if name == "render_chart":
+            return json.dumps({"ok": "registrado"})
+        return json.dumps({})
+
+    def _agente(self, respuestas, **kwargs):
+        fake = _FakeClient(respuestas)
+        p_openai = mock.patch.object(agent_mod, "OpenAI", return_value=fake)
+        p_tunnel = mock.patch.object(agent_mod.tunnel, "ensure_tunnel",
+                                     lambda base: None)
+        p_openai.start()
+        p_tunnel.start()
+        self.addCleanup(p_openai.stop)
+        self.addCleanup(p_tunnel.stop)
+        tenant = agent_mod.TenantContext(
+            user_id=7, enterprise_ids=(13,),
+            system_prompt="Eres un asistente de prueba.")
+        agent = agent_mod.EnergyAgent(
+            tenant=tenant,
+            max_iterations=kwargs.get("max_iterations", 8),
+            max_tool_rounds=kwargs.get("max_tool_rounds", 5),
+            max_charts=kwargs.get("max_charts", 3),
+            force_final_after_chart=kwargs.get("force_final_after_chart", True),
+        )
+        return agent, fake
+
+    @staticmethod
+    def _chart(data=None, title="Demanda"):
+        return {
+            "chart_type": "line",
+            "title": title,
+            "x": ["0", "1"],
+            "series": [{"name": "kW", "data": data or [5, 7]}],
+        }
+
+    def test_cierra_tras_primer_grafico(self):
+        chart = self._chart()
+        respuestas = [
+            _llm_response(tool_calls=[_tool_call("run_query", {"sql": "SELECT 1"}, "q1")]),
+            _llm_response(tool_calls=[_tool_call("render_chart", chart, "c1")]),
+            _llm_response(content="La demanda máxima fue 7 kW."),
+        ]
+        agent, fake = self._agente(respuestas)
+        result = agent.ask("curva")
+        self.assertEqual(result.iterations, 3)
+        self.assertIsNone(result.error)
+        self.assertFalse(result.fallback)
+        self.assertEqual(len(result.charts), 1)
+        self.assertEqual(len(result.queries), 1)
+        self.assertIn("7 kW", result.answer)
+        self.assertIn("tools", fake.chat.completions.llamadas[1])
+        self.assertEqual(fake.chat.completions.llamadas[2]["tool_choice"], "none")
+
+    def test_extrae_grafico_escrito_como_texto(self):
+        llamada = (
+            'render_chart(chart_type="bar", title="Consumo", x=["A", "B"], '
+            'series=[{"name": "kWh", "data": [1, 2]}], y_unit="kWh")'
+        )
+        respuestas = [
+            _llm_response(tool_calls=[_tool_call("run_query", {"sql": "SELECT 1"}, "q1")]),
+            _llm_response(content="Resumen de consumo.\n\n" + llamada + "\n\n💡 Nota."),
+        ]
+        agent, _ = self._agente(respuestas)
+        result = agent.ask("consumo")
+        self.assertEqual(len(result.charts), 1)
+        self.assertEqual(result.charts[0]["chart_type"], "bar")
+        self.assertNotIn("render_chart(", result.answer)
+        self.assertIn("Resumen de consumo.", result.answer)
+
+    def test_no_duplica_grafico_textual_si_hay_tool(self):
+        chart = self._chart()
+        llamada = (
+            'render_chart(chart_type="line", title="Demanda", x=["0", "1"], '
+            'series=[{"name": "kW", "data": [5, 7]}])'
+        )
+        respuestas = [
+            _llm_response(tool_calls=[_tool_call("run_query", {"sql": "SELECT 1"}, "q1")]),
+            _llm_response(tool_calls=[_tool_call("render_chart", chart, "c1")]),
+            _llm_response(content="Respuesta.\n\n" + llamada),
+        ]
+        agent, _ = self._agente(respuestas)
+        result = agent.ask("curva")
+        self.assertEqual(len(result.charts), 1)
+        self.assertNotIn("render_chart(", result.answer)
+
+    def test_limpia_tool_call_del_texto_final(self):
+        respuestas = [
+            _llm_response(tool_calls=[_tool_call("run_query", {"sql": "SELECT 1"}, "q1")]),
+            _llm_response(tool_calls=[_tool_call("render_chart", self._chart(), "c1")]),
+            _llm_response(content=(
+                "Resumen válido.\n<tool_call>\n<function=render_chart>\n"
+                "<parameter=title>Demanda</parameter>\n</function>\n</tool_call>"
+            )),
+        ]
+        agent, _ = self._agente(respuestas)
+        result = agent.ask("curva")
+        self.assertEqual(result.answer, "Resumen válido.")
+        self.assertNotIn("<tool_call>", result.answer)
+
+    def test_grafico_duplicado_no_se_repite(self):
+        chart = self._chart()
+        respuestas = [
+            _llm_response(tool_calls=[_tool_call("run_query", {"sql": "SELECT 1"}, "q1")]),
+            _llm_response(tool_calls=[_tool_call("render_chart", chart, "c1")]),
+            _llm_response(tool_calls=[_tool_call("render_chart", chart, "c2")]),
+            _llm_response(content="Respuesta final."),
+        ]
+        agent, fake = self._agente(respuestas, force_final_after_chart=False)
+        result = agent.ask("curva")
+        self.assertEqual(result.iterations, 4)
+        self.assertIsNone(result.error)
+        self.assertEqual(len(result.charts), 1)
+        nombres = [c.args[0] for c in self.dispatch.call_args_list]
+        self.assertEqual(nombres.count("render_chart"), 1)
+        self.assertEqual(fake.chat.completions.llamadas[3]["tool_choice"], "none")
+
+    def test_run_query_duplicada_no_se_repite(self):
+        respuestas = [
+            _llm_response(tool_calls=[_tool_call("run_query", {"sql": "SELECT 1"}, "q1")]),
+            _llm_response(tool_calls=[_tool_call("run_query", {"sql": "SELECT 1"}, "q2")]),
+            _llm_response(content="Respuesta final."),
+        ]
+        agent, fake = self._agente(respuestas, force_final_after_chart=False)
+        result = agent.ask("consumo")
+        self.assertEqual(result.iterations, 3)
+        self.assertEqual(len(result.queries), 1)
+        nombres = [c.args[0] for c in self.dispatch.call_args_list]
+        self.assertEqual(nombres.count("run_query"), 1)
+        self.assertEqual(fake.chat.completions.llamadas[2]["tool_choice"], "none")
+
+    def test_max_rondas_tools_fuerza_final(self):
+        respuestas = [
+            _llm_response(tool_calls=[_tool_call("run_query", {"sql": f"SELECT {i}"}, f"q{i}")])
+            for i in range(5)
+        ]
+        respuestas.append(_llm_response(content="Listo."))
+        agent, fake = self._agente(respuestas, max_tool_rounds=5,
+                                   force_final_after_chart=False)
+        result = agent.ask("varias consultas")
+        self.assertEqual(result.iterations, 6)
+        self.assertEqual(result.answer, "Listo.")
+        self.assertEqual(fake.chat.completions.llamadas[5]["tool_choice"], "none")
+
+    def test_limite_iteraciones_usa_fallback(self):
+        charts = [self._chart([5, 7]), self._chart([6, 8])]
+        respuestas = [
+            _llm_response(tool_calls=[_tool_call("run_query", {"sql": "SELECT 1"}, "q1")]),
+        ] + [
+            _llm_response(tool_calls=[_tool_call("render_chart", c, f"c{i}")])
+            for i, c in enumerate(charts)
+        ]
+        agent, _ = self._agente(respuestas, max_iterations=3, max_tool_rounds=99,
+                                force_final_after_chart=False, max_charts=99)
+        result = agent.ask("curva")
+        self.assertEqual(result.iterations, 3)
+        self.assertIsNone(result.error)
+        self.assertTrue(result.fallback)
+        self.assertIn("máximo", result.answer.lower())
+        self.assertIn("mínimo", result.answer.lower())
+
+    def test_sin_datos_no_inventa_fallback(self):
+        respuestas = [
+            _llm_response(tool_calls=[_tool_call("render_chart", self._chart([5, 7]), "c1")]),
+            _llm_response(tool_calls=[_tool_call("render_chart", self._chart([6, 8]), "c2")]),
+        ]
+        agent, _ = self._agente(respuestas, max_iterations=2, max_tool_rounds=99,
+                                force_final_after_chart=False, max_charts=99)
+        result = agent.ask("curva")
+        self.assertEqual(result.iterations, 2)
+        self.assertEqual(result.error, "max_iterations")
+        self.assertFalse(result.fallback)
+
+
 class ApiCliente(unittest.TestCase):
     def setUp(self):
         import api_cliente
@@ -358,6 +652,23 @@ class ApiCliente(unittest.TestCase):
     def test_no_expone_rutas_internas(self):
         rutas = {getattr(r, "path", "") for r in self.api.app.routes}
         self.assertFalse({"/monitor", "/api/monitor/estado", "/chat", "/api/chat"} & rutas)
+
+
+class CrearAgenteCliente(unittest.TestCase):
+    def test_pasa_la_configuracion_del_piloto(self):
+        import api_cliente
+        user = auth_cliente.UserContext(7, "a@b.pe", "Ana", (13,))
+        ctx = SimpleNamespace(texto="Empresa: Demo (id 13)", empresas=[])
+        with mock.patch.object(api_cliente.contexto_cliente, "cargar", return_value=ctx), \
+                mock.patch.object(api_cliente, "EnergyAgent") as fake_agent:
+            api_cliente.crear_agente(user)
+        kwargs = fake_agent.call_args.kwargs
+        self.assertEqual(kwargs["max_iterations"], config.CLIENTE_MAX_ITERACIONES)
+        self.assertEqual(kwargs["max_tool_rounds"], config.CLIENTE_MAX_RONDAS_TOOLS)
+        self.assertEqual(kwargs["max_charts"], config.CLIENTE_MAX_GRAFICOS)
+        self.assertEqual(kwargs["force_final_after_chart"],
+                         config.CLIENTE_FORZAR_FINAL_TRAS_GRAFICO)
+        self.assertEqual(kwargs["tenant"].enterprise_ids, (13,))
 
 
 if __name__ == "__main__":
